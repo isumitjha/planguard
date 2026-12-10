@@ -47,6 +47,13 @@ inputs:
     description: Folder that the other paths are relative to, and where plan is read.
     required: false
     default: .
+  comment:
+    description: >-
+      `true` to post the report as a comment on the pull request when the plan has blocked or
+      allowed changes, and to keep that comment up to date in later runs. Needs
+      `pull-requests: write`.
+    required: false
+    default: "false"
 
 outputs:
   blocked:
@@ -93,6 +100,9 @@ runs:
         PLANGUARD_INPUT_ALLOW_FILE: ${{ inputs.allow-file }}
         PLANGUARD_INPUT_WORKSPACE: ${{ inputs.workspace }}
         PLANGUARD_ALLOW: ${{ inputs.allow }}
+        # The expression compares as `if:` does, ignoring case, and gives true or false.
+        PLANGUARD_COMMENT: ${{ inputs.comment == 'true' }}
+        PLANGUARD_COMMENT_FILE: ${{ runner.temp }}/planguard-comment.md
       run: |
         args=(check --github --config="$PLANGUARD_INPUT_CONFIG")
         if [[ -n $PLANGUARD_INPUT_ALLOW_FILE ]]; then
@@ -112,4 +122,59 @@ runs:
           echo "::error title=planguard::give the plan in one input: plan or plan-json"
           exit 2
         fi
-        exec "$PLANGUARD_PYTHON" -I "$GITHUB_ACTION_PATH/src/planguard/cli.py" "${args[@]}"
+        # Never a report left by an earlier use of the action in this job.
+        rm -f -- "$PLANGUARD_COMMENT_FILE"
+        status=0
+        "$PLANGUARD_PYTHON" -I "$GITHUB_ACTION_PATH/src/planguard/cli.py" "${args[@]}" || status=$?
+        if (( status > 1 )); then
+          exit "$status"
+        fi
+        if [[ $PLANGUARD_COMMENT == true ]]; then
+          # Each job, folder, workspace and plan keeps its own comment.
+          "$PLANGUARD_PYTHON" -I -c 'import hashlib, sys; print("key=" + hashlib.sha256("\0".join(sys.argv[1:]).encode()).hexdigest()[:16])' \
+            "$GITHUB_WORKFLOW" "$GITHUB_JOB" "$PWD" "${PLANGUARD_INPUT_WORKSPACE:-${TF_WORKSPACE:-}}" \
+            "$PLANGUARD_INPUT_PLAN" "$PLANGUARD_INPUT_PLAN_JSON" "$PLANGUARD_INPUT_CONFIG" >> "$GITHUB_OUTPUT"
+          # This step's job summary holds planguard's report and nothing else.
+          if cp -- "$GITHUB_STEP_SUMMARY" "$PLANGUARD_COMMENT_FILE"; then
+            echo "comment=true" >> "$GITHUB_OUTPUT"
+          fi
+        fi
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+    - id: comment
+      if: steps.check.outputs.comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PLANGUARD_PR: ${{ github.event.pull_request.number }}
+        PLANGUARD_KEY: ${{ steps.check.outputs.key }}
+        PLANGUARD_BLOCKED: ${{ steps.check.outputs.blocked }}
+        PLANGUARD_ALLOWED: ${{ steps.check.outputs.allowed }}
+        PLANGUARD_COMMENT_FILE: ${{ runner.temp }}/planguard-comment.md
+      run: |
+        marker="<!-- planguard $PLANGUARD_KEY -->"
+        comments="repos/$GITHUB_REPOSITORY/issues/$PLANGUARD_PR/comments"
+        # The comment that an earlier run posted for this check: written with this workflow's
+        # token, and starting with the marker.
+        if ! found=$(PLANGUARD_MARKER=$marker gh api --paginate "$comments" --jq \
+          '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith(env.PLANGUARD_MARKER))) | .id'); then
+          echo "::warning title=planguard::could not read the pull request's comments, so the report was not posted"
+          exit 0
+        fi
+        id=$(tail -n 1 <<< "$found")
+        if [[ -z $id && $PLANGUARD_BLOCKED == 0 && $PLANGUARD_ALLOWED == 0 ]]; then
+          exit 0
+        fi
+        body=$RUNNER_TEMP/planguard-comment-body.md
+        { echo "$marker"; cat "$PLANGUARD_COMMENT_FILE"; } > "$body"
+        if [[ -n $id ]]; then
+          write=(--method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id")
+        else
+          write=(--method POST "$comments")
+        fi
+        if ! gh api "${write[@]}" -F "body=@$body" > /dev/null; then
+          echo "::warning title=planguard::could not comment on the pull request; the job needs pull-requests: write, which runs from forks do not get"
+        fi
+    - shell: bash
+      env:
+        PLANGUARD_STATUS: ${{ steps.check.outputs.status }}
+      run: exit "$PLANGUARD_STATUS"
