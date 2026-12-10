@@ -187,7 +187,8 @@ Allowed changes are listed in the report, with the exception that allowed them. 
 2. Data sources are skipped. An action that this version does not know, which could destroy something, makes the check fail with exit code 2 rather than pass. A resource is **deleted** when its actions are `delete`, and **replaced** when they are `delete` and `create` in either order, which covers `create_before_destroy`. A `create` that forgets the old object instead of deleting it counts as a replacement too, since the resource then points at a new object. Deposed objects, left behind by a replacement that did not finish, are checked like any other.
 3. A change is **blocked** when a rule matches the resource and forbids the change: a delete, a replace, or an update that changes one of the rule's `arguments`. An exception that names the resource's address and allows that action lets it through.
 4. Each blocked or allowed change says why the plan makes it, from the plan's `action_reason`: its resource block or module was removed from the configuration (where `prevent_destroy` would have gone with the block), its index or key left `count` or `for_each`, it is tainted, `-replace` or `replace_triggered_by` asked for it, or the named arguments cannot change in place.
-5. Warnings, which do not fail the check: a protected resource moved to an address that no rule protects; a protected resource that leaves the state without being deleted (a `removed` block with `destroy = false`), so planguard no longer sees what happens to it; an exception that allows nothing in the plan; a rule that matches no resource in the plan.
+5. When the plan changes resources in more than one module, the report counts the changes in each module instance, so a reviewer sees where they are before reading the plan.
+6. Warnings, which do not fail the check: a protected resource moved to an address that no rule protects; a protected resource that leaves the state without being deleted (a `removed` block with `destroy = false`), so planguard no longer sees what happens to it; an exception that allows nothing in the plan; a rule that matches no resource in the plan.
 
 ```console
 $ planguard check --plan plan.out
@@ -204,11 +205,15 @@ Allowed:
            for_each no longer includes its key; allowed by planguard-allow.toml: The docs site moved to the new bucket
 Warnings:
   module.network.aws_vpc.main moved from aws_vpc.main, which is protected, to an address that no rule protects
+By module:
+  (root)              1 create, 1 update, 3 delete, 1 forget
+  module.app["prod"]  1 update
+  module.db           2 replace
 
 3 changes to protected resources blocked.
 ```
 
-`--markdown` prints the same report as Markdown tables, as the action writes to the job summary, and `--json` as JSON.
+`--markdown` prints the same report as Markdown tables, as the action writes to the job summary, and `--json` as JSON, where `modules` always has the counts by module.
 
 ## Security
 
@@ -252,10 +257,6 @@ uv run pytest
 ```
 
 The tests run offline, on hand-written plans in the format of `terraform show -json`. The tests for `--plan` use stand-in `terraform` and `tofu` scripts, and the action's scripts run with bash against a stand-in runner environment. The pull request comment's tests run the comment step's filter with `jq`, which GitHub-hosted runners have. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
-
-## Roadmap
-
-- A summary of what the plan changes in each module
 
 ## License
 

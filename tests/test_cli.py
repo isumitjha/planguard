@@ -805,6 +805,16 @@ def test_invalid_plans_are_refused(check, raw, message):
             },
             "previous_address is not a string",
         ),
+        (
+            {
+                "address": "t.a",
+                "mode": "managed",
+                "type": "t",
+                "change": {"actions": ["delete"]},
+                "module_address": ["module.db"],
+            },
+            "module_address is not a string",
+        ),
     ],
 )
 def test_invalid_resource_changes_are_refused(check, entry, message):
@@ -1101,6 +1111,7 @@ def test_json_output(check):
         "planguard": 1,
         "workspace": "prod",
         "changes": {"create": 1, "update": 1, "replace": 1},
+        "modules": {"": {"create": 1, "update": 1, "replace": 1}},
         "protected": 1,
         "blocked": [
             {
@@ -1162,3 +1173,66 @@ def test_version(capsys):
     code, out, _ = planguard(capsys, "--version")
     assert code == 0
     assert out.strip() == version("isumitjha-planguard")
+
+
+def in_module(module, address, actions, **fields):
+    return resource(f"{module}.{address}", actions, module_address=module, **fields)
+
+
+def test_changes_are_counted_by_module(check):
+    entries = [
+        resource("aws_s3_bucket.a", ["create"]),
+        resource("aws_s3_bucket.b", ["delete"]),
+        in_module('module.app["prod"]', "aws_ecs_service.api", ["update"]),
+        in_module('module.app["prod"]', "aws_ecs_service.worker", ["delete", "create"]),
+        in_module('module.app["x\ny"]', "aws_ecs_service.api", ["update"]),
+        in_module("module.db", "aws_db_instance.main", ["delete"]),
+        in_module("module.idle", "aws_s3_bucket.c", ["no-op"]),
+        in_module("module.data", "data.aws_iam_policy_document.d", ["read"], mode="data"),
+    ]
+    code, out, _ = check(DATABASES, *entries)
+    assert code == 1
+    assert out.split("By module:\n")[1].split("\n\n")[0] == (
+        "  (root)              1 create, 1 delete\n"
+        '  module.app["prod"]  1 update, 1 replace\n'
+        '  module.app["x\\ny"]  1 update\n'
+        "  module.db           1 delete"
+    )
+    code, out, _ = check(DATABASES, *entries, args=["--markdown"])
+    assert out.split("### Changes by module\n\n")[1] == (
+        "| Module | create | update | replace | delete |\n"
+        "| --- | ---: | ---: | ---: | ---: |\n"
+        "| (root) | 1 |  |  | 1 |\n"
+        '| ` module.app["prod"] ` |  | 1 | 1 |  |\n'
+        '| ` module.app["x\\ny"] ` |  | 1 |  |  |\n'
+        "| ` module.db ` |  |  |  | 1 |\n"
+    )
+    code, out, _ = check(DATABASES, *entries, args=["--json"])
+    assert json.loads(out)["modules"] == {
+        "": {"create": 1, "delete": 1},
+        'module.app["prod"]': {"update": 1, "replace": 1},
+        'module.app["x\ny"]': {"update": 1},
+        "module.db": {"delete": 1},
+    }
+
+
+def test_a_plan_that_changes_one_module_has_no_module_summary(check):
+    entries = [
+        in_module("module.db", "aws_db_instance.main", ["delete"]),
+        resource("aws_s3_bucket.a", ["no-op"]),
+    ]
+    for args, absent in ([], "By module"), (["--markdown"], "### Changes by module"):
+        code, out, _ = check(DATABASES, *entries, args=args)
+        assert code == 1
+        assert absent not in out
+    _, out, _ = check(DATABASES, *entries, args=["--json"])
+    assert json.loads(out)["modules"] == {"module.db": {"delete": 1}}
+
+
+def test_markdown_lists_at_most_100_modules(check):
+    entries = [in_module(f"module.m[{n}]", "aws_s3_bucket.b", ["create"]) for n in range(103)]
+    code, out, _ = check(DATABASES, *entries, args=["--markdown"])
+    assert code == 0
+    table = out.split("### Changes by module\n\n")[1]
+    assert table.count("| ` module.m[") == 100
+    assert table.endswith("\nAnd 3 more, listed in the log.\n")

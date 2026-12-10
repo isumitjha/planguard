@@ -218,6 +218,7 @@ class Change:
     attributes: tuple[str, ...] = ()  # top-level arguments that force a replacement
     changed: tuple[str, ...] = ()  # top-level arguments that an update changes
     arguments: frozenset[str] = frozenset()  # names of the top-level arguments in its values
+    module: str = ""  # the module instance it is in; "" for the root module
 
     @property
     def action(self) -> str:
@@ -280,6 +281,7 @@ class Result:
     blocked: list[Finding] = field(default_factory=list)
     allowed: list[Finding] = field(default_factory=list)
     warnings: list[Text] = field(default_factory=list)
+    modules: dict[str, Counter[str]] = field(default_factory=dict)  # counts by module
 
 
 def read(path: Path, limit: int) -> bytes:
@@ -630,6 +632,7 @@ def changes(plan: object, source: str) -> list[Change]:
                 previous=optional(entry, "previous_address", where),
                 deposed=optional(entry, "deposed", where),
                 reason=optional(entry, "action_reason", where),
+                module=optional(entry, "module_address", where),
                 attributes=tuple(dict.fromkeys(attributes)),
                 changed=changed(change, where) if acts == ["update"] else (),
                 arguments=frozenset(
@@ -652,6 +655,7 @@ def evaluate(
     for change in managed:
         if change.action != "no-op":
             result.counts[change.action] += 1
+            result.modules.setdefault(change.module, Counter())[change.action] += 1
         names = [change.address, change.previous] if change.previous else [change.address]
         covering = [rule for rule in rules if any(rule.covers(n, change.type) for n in names)]
         if covering:
@@ -718,10 +722,20 @@ def ordered(counts: Counter[str]) -> list[tuple[str, int]]:
     return sorted(counts.items(), key=lambda item: (rank.get(item[0], len(ORDER)), item[0]))
 
 
+def summary(counts: Counter[str]) -> str:
+    return ", ".join(f"{n} {action}" for action, n in ordered(counts))
+
+
+def modules(result: Result) -> list[tuple[str, Counter[str]]]:
+    """The changes in each module, the root module first, when they are in more than one."""
+    if len(result.modules) < 2:
+        return []
+    return sorted(result.modules.items())  # "" sorts first
+
+
 def overview(result: Result, name: Callable[[str], str]) -> str:
-    changed = ", ".join(f"{n} {action}" for action, n in ordered(result.counts))
     protected = count(result.protected, "protected resource")
-    text = f"{changed or 'no resource changes'}; {protected} in the plan"
+    text = f"{summary(result.counts) or 'no resource changes'}; {protected} in the plan"
     if result.workspace is not None:
         text += f", workspace {name(result.workspace)}"
     return text
@@ -746,6 +760,13 @@ def text_report(result: Result) -> str:
     if result.warnings:
         lines.append("Warnings:")
         lines += [f"  {warning.render(display)}" for warning in result.warnings]
+    if by_module := modules(result):
+        names = [display(module) or "(root)" for module, _ in by_module]
+        width = max(map(len, names))
+        lines.append("By module:")
+        lines += [
+            f"  {n:<{width}}  {summary(c)}" for n, (_, c) in zip(names, by_module, strict=True)
+        ]
     return "\n".join([*lines, "", verdict(result)]) + "\n"
 
 
@@ -775,6 +796,15 @@ def markdown_report(result: Result) -> str:
         lines += ["", "### Warnings", ""]
         lines += [f"- {warning.render(code)}" for warning in result.warnings[:MAX_ROWS]]
         lines += more(len(result.warnings))
+    if by_module := modules(result):
+        actions = [action for action, _ in ordered(result.counts)]
+        lines += ["", "### Changes by module", "", f"| Module | {' | '.join(actions)} |"]
+        lines.append(f"| --- |{' ---: |' * len(actions)}")
+        for module, counts in by_module[:MAX_ROWS]:
+            cells = [code(module) if module else "(root)"]
+            cells += [str(counts[action]) if counts[action] else "" for action in actions]
+            lines.append(f"| {' | '.join(cells)} |")
+        lines += more(len(by_module))
     return "\n".join(lines) + "\n"
 
 
@@ -810,6 +840,9 @@ def json_report(result: Result) -> str:
         "planguard": FORMAT,
         "workspace": result.workspace,
         "changes": dict(ordered(result.counts)),
+        "modules": {
+            module: dict(ordered(counts)) for module, counts in sorted(result.modules.items())
+        },
         "protected": result.protected,
         "blocked": [finding(item) for item in result.blocked],
         "allowed": [finding(item) for item in result.allowed],
