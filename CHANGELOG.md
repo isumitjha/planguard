@@ -4,6 +4,14 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `arguments` in a `[[protect]]` rule names top-level arguments, such as `deletion_protection` or `engine_version`, that an update in place must not change. Such an update is blocked like a deletion, and an argument whose value is known only after apply counts as changed. The values are compared, never printed: the report names the arguments. An argument name that no resource the rule covers has in the plan is an error. `update` is a new action for rules and exceptions.
+
+### Changed
+
+- An exception without `actions`, in `planguard-allow.toml` or `PLANGUARD_ALLOW`, allows every protected change to its address, including updates of protected arguments.
+
 ## [0.1.0]
 
 ### Added

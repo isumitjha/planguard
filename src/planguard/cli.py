@@ -4,8 +4,9 @@
 and the rules in planguard.toml: which resources to protect, by address pattern or resource type,
 in every workspace or only in some. It fails when the plan would delete or replace a protected
 resource, unless that change is allowed for one run (PLANGUARD_ALLOW) or in a reviewed
-planguard-allow.toml. Of the plan it uses only addresses, types, actions and the reasons given for
-them: attribute values, which can hold secrets, are never used or printed.
+planguard-allow.toml. A rule can also protect named arguments from changes in place. Of the plan
+it uses only addresses, types, actions and the reasons given for them, and compares the values of
+arguments without keeping them: values, which can hold secrets, are never printed.
 """
 
 import argparse
@@ -38,7 +39,7 @@ MAX_NAME = 200  # characters of a name in the Markdown report
 MAX_ROWS = 100  # per table in the Markdown report
 MAX_ANNOTATIONS = 10  # GitHub shows no more error annotations per step
 TIMEOUT = 300  # seconds that `terraform show` may take
-FORBIDDEN = ("delete", "replace")  # what a rule can forbid
+ACTIONS = ("delete", "replace", "update")  # what a rule can forbid
 ORDER = ("create", "update", "replace", "delete", "forget")  # of the counts in the report
 KNOWN = ("no-op", "create", "read", "update", "delete", "forget")  # actions a plan can list
 ALLOW_VARIABLE = "PLANGUARD_ALLOW"
@@ -166,11 +167,17 @@ class Rule:
     types: tuple[str, ...]
     actions: frozenset[str]
     reason: str
+    arguments: tuple[str, ...] = ()  # top-level arguments that an update must not change
 
     def covers(self, address: str, kind: str) -> bool:
         return (
             not self.addresses or any(address_glob(p).fullmatch(address) for p in self.addresses)
         ) and (not self.types or any(glob(p).fullmatch(kind) for p in self.types))
+
+    def forbids(self, change: "Change") -> bool:
+        if change.action == "update":  # only rules that forbid updates have arguments
+            return not set(self.arguments).isdisjoint(change.changed)
+        return change.action in self.actions
 
     def label(self) -> Text:
         parts = [
@@ -209,6 +216,8 @@ class Change:
     deposed: str = ""  # the key of a deposed object
     reason: str = ""  # action_reason
     attributes: tuple[str, ...] = ()  # top-level arguments that force a replacement
+    changed: tuple[str, ...] = ()  # top-level arguments that an update changes
+    arguments: frozenset[str] = frozenset()  # names of the top-level arguments in its values
 
     @property
     def action(self) -> str:
@@ -242,12 +251,25 @@ class Finding:
     rule: Rule
     allowance: Allowance | None = None
 
+    def arguments(self) -> tuple[str, ...]:
+        """The protected arguments that an update changes."""
+        if self.change.action != "update":
+            return ()
+        return tuple(name for name in self.change.changed if name in self.rule.arguments)
+
+    def why(self) -> Text:
+        why, names = self.change.why(), self.arguments()
+        if not names:
+            return why
+        verb = "changes" if len(names) == 1 else "change"
+        return join([why, Text(f"{listing(names, 'and')} {verb}", names)])
+
     def detail(self) -> Text:
         if self.allowance:
             source = join([Text("allowed by "), self.allowance.label()], "")
         else:
             source = join([Text("protected by "), self.rule.label()], "")
-        return join([self.change.why(), source])
+        return join([self.why(), source])
 
 
 @dataclass
@@ -313,10 +335,10 @@ def strings(table: dict[str, Any], key: str, where: str) -> tuple[str, ...]:
     return tuple(values)
 
 
-def actions(table: dict[str, Any], where: str) -> frozenset[str]:
-    found = strings(table, "actions", where) or FORBIDDEN
-    if bad := sorted(set(found) - set(FORBIDDEN)):
-        raise Failure(f"{where}: actions can be delete and replace, not {bad[0]}")
+def actions(table: dict[str, Any], where: str, default: tuple[str, ...]) -> frozenset[str]:
+    found = strings(table, "actions", where) or default
+    if bad := sorted(set(found) - set(ACTIONS)):
+        raise Failure(f"{where}: actions can be delete, replace and update, not {bad[0]}")
     return frozenset(found)
 
 
@@ -324,7 +346,7 @@ def rules(table: dict[str, Any], where: str) -> list[Rule]:
     found = []
     for number, entry in enumerate(tables(table.get("protect", []), "protect", where), 1):
         name = f"{where}, [[protect]] number {number}"
-        unknown(entry, {"address", "type", "actions", "reason"}, name)
+        unknown(entry, {"address", "type", "actions", "reason", "arguments"}, name)
         addresses, types = strings(entry, "address", name), strings(entry, "type", name)
         if not addresses and not types:
             raise Failure(f"{name}: needs an address, a type or both")
@@ -357,7 +379,19 @@ def rules(table: dict[str, Any], where: str) -> list[Rule]:
         reason = entry.get("reason", "")
         if not isinstance(reason, str):
             raise Failure(f"{name}: reason must be a string")
-        found.append(Rule(addresses, types, actions(entry, name), reason))
+        arguments = strings(entry, "arguments", name)
+        if dotted := [a for a in arguments if "." in a]:
+            raise Failure(
+                f"{name}: argument {dotted[0]} has a dot; arguments are top-level names such as "
+                "engine_version"
+            )
+        forbidden = actions(entry, name, ACTIONS if arguments else ACTIONS[:2])
+        if ("update" in forbidden) != bool(arguments):
+            raise Failure(
+                f"{name}: arguments and the action update go together: update forbids changing "
+                "the arguments in place"
+            )
+        found.append(Rule(addresses, types, forbidden, reason, arguments))
     return found
 
 
@@ -417,7 +451,7 @@ def load_allowances(path: Path, workspace: str | None) -> list[Allowance]:
             raise Failure(f"{name}: workspace must be one string")
         if scope and (workspace is None or not glob(scope[0]).fullmatch(workspace)):
             continue
-        allowed = actions(entry, name)
+        allowed = actions(entry, name, ACTIONS)
         found += [Allowance(address, allowed, str(path), reason) for address in addresses]
     return found
 
@@ -429,7 +463,7 @@ def variable_allowances(text: str) -> list[Allowance]:
             f"{ALLOW_VARIABLE} must list exact resource addresses, separated by spaces or commas"
         )
     return [
-        Allowance(exact(address, ALLOW_VARIABLE), frozenset(FORBIDDEN), ALLOW_VARIABLE)
+        Allowance(exact(address, ALLOW_VARIABLE), frozenset(ACTIONS), ALLOW_VARIABLE)
         for address in re.findall(ENTRY, text)
     ]
 
@@ -507,6 +541,37 @@ def parse(data: bytes, source: str) -> object:
         ) from None
 
 
+def unknown_until_apply(value: object) -> bool:
+    """Whether an after_unknown value marks anything as known only after apply."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if item is True:
+            return True
+        if isinstance(item, dict):
+            stack += item.values()
+        elif isinstance(item, list):
+            stack += item
+    return False
+
+
+def changed(change: dict[str, Any], where: str) -> tuple[str, ...]:
+    """The top-level arguments whose value an update changes or leaves unknown until apply. Only
+    their names are kept."""
+    before, after, unknown = (change.get(key) for key in ("before", "after", "after_unknown"))
+    before = before if isinstance(before, dict) else {}
+    after = after if isinstance(after, dict) else {}
+    unknown = unknown if isinstance(unknown, dict) else {}
+    try:
+        names = {
+            name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+        }
+    except RecursionError:
+        raise Failure(f"{where} is nested too deeply") from None
+    names |= {name for name, value in unknown.items() if unknown_until_apply(value)}
+    return tuple(sorted(names))
+
+
 def optional(entry: dict[str, Any], key: str, where: str) -> str:
     value = entry.get(key) or ""
     if not isinstance(value, str):
@@ -566,6 +631,13 @@ def changes(plan: object, source: str) -> list[Change]:
                 deposed=optional(entry, "deposed", where),
                 reason=optional(entry, "action_reason", where),
                 attributes=tuple(dict.fromkeys(attributes)),
+                changed=changed(change, where) if acts == ["update"] else (),
+                arguments=frozenset(
+                    name
+                    for key in ("before", "after", "after_unknown")
+                    if isinstance(values := change.get(key), dict)
+                    for name in values
+                ),
             )
         )
     return found
@@ -575,6 +647,7 @@ def evaluate(
     plan: list[Change], rules: list[Rule], allowances: list[Allowance], workspace: str | None
 ) -> Result:
     result, used, protected, matched = Result(workspace), set(), set(), set()
+    arguments: dict[Rule, set[str]] = {}  # the argument names of the resources each rule covers
     managed = [change for change in plan if change.managed]
     for change in managed:
         if change.action != "no-op":
@@ -584,6 +657,9 @@ def evaluate(
         if covering:
             protected.add(change.address)
             matched.update(covering)
+        for rule in covering:
+            if rule.arguments:
+                arguments.setdefault(rule, set()).update(change.arguments)
         # Protected only by the address before a moved block.
         if covering and not any(rule.covers(change.address, change.type) for rule in rules):
             result.warnings.append(
@@ -600,7 +676,7 @@ def evaluate(
                     (change.address,),
                 )
             )
-        rule = next((rule for rule in covering if change.action in rule.actions), None)
+        rule = next((rule for rule in covering if rule.forbids(change)), None)
         if rule is None:
             continue
         allowing = [
@@ -612,6 +688,15 @@ def evaluate(
         else:
             result.blocked.append(Finding(change, rule))
     result.protected = len(protected)
+    for rule, names in arguments.items():
+        # A misspelled name would protect nothing, so it is an error rather than a pass.
+        if names and (missing := [name for name in rule.arguments if name not in names]):
+            mistake = Text(
+                " names the argument {}, which no resource it covers in this plan has; check "
+                "the spelling",
+                (missing[0],),
+            )
+            raise Failure(join([Text("the rule for "), rule.label(), mistake], "").render(str))
     for rule in rules:
         if managed and rule not in matched:
             label = join([Text("no resource in this plan matches the rule for "), rule.label()], "")
@@ -682,7 +767,7 @@ def markdown_report(result: Result) -> str:
         for finding in findings[:MAX_ROWS]:
             change = finding.change
             source = finding.allowance.label() if finding.allowance else finding.rule.label()
-            why = change.why().render(code)
+            why = finding.why().render(code)
             cells = [code(change.address), display(change.action), why, source.render(code)]
             lines.append(f"| {' | '.join(cells)} |")
         lines += more(len(findings))
@@ -709,10 +794,12 @@ def json_report(result: Result) -> str:
             "actions": list(change.actions),
             "action_reason": change.reason or None,
             "replace_attributes": list(change.attributes),
-            "why": change.why().render(str),
+            "changed_arguments": list(item.arguments()),
+            "why": item.why().render(str),
             "rule": {
                 "address": list(item.rule.addresses),
                 "type": list(item.rule.types),
+                "arguments": list(item.rule.arguments),
                 "reason": item.rule.reason,
             },
             "allowed_by": item.allowance.source if item.allowance else None,
@@ -740,7 +827,9 @@ def github_files(result: Result) -> None:
         with open(path, "a", encoding="utf-8") as file:
             file.write(markdown_report(result))
     for item in result.blocked[:MAX_ANNOTATIONS]:
-        action = "replaced" if item.change.action == "replace" else "deleted"
+        action = {"replace": "replaced", "update": "changed in place"}.get(
+            item.change.action, "deleted"
+        )
         message = f"{display(item.change.address)} would be {action}; it is protected"
         print(f"::error title=planguard::{escape(message)}", file=sys.stderr, flush=True)
 
@@ -779,8 +868,8 @@ def package_version() -> str:
 
 
 EXIT_STATUS = (
-    "Exit status: 0 when the plan deletes or replaces no protected resource, or only ones it is "
-    "allowed to; 1 when it would; 2 on usage errors and on missing, unreadable or invalid plans "
+    "Exit status: 0 when the plan makes no change that planguard.toml protects against, or only "
+    "allowed ones; 1 when it would; 2 on usage errors and on missing, unreadable or invalid plans "
     "and configuration."
 )
 
@@ -798,9 +887,10 @@ def main(argv: list[str] | None = None) -> int:
         "check",
         help="check a plan against planguard.toml",
         description="Check a plan against the rules in planguard.toml, and fail when it would "
-        "delete or replace a protected resource that no exception allows.",
+        "delete or replace a protected resource, or change one of its protected arguments, and "
+        "no exception allows it.",
         epilog=f"{EXIT_STATUS} {ALLOW_VARIABLE}: exact resource addresses, separated by spaces "
-        "or commas, that this run may delete or replace.",
+        "or commas, whose protected changes this run may make.",
     )
     checker.add_argument(
         "plan_json",
