@@ -8,6 +8,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 - `arguments` in a `[[protect]]` rule names top-level arguments, such as `deletion_protection` or `engine_version`, that an update in place must not change. Such an update is blocked like a deletion, and an argument whose value is known only after apply counts as changed. The values are compared, never printed: the report names the arguments. An argument name that no resource the rule covers has in the plan is an error. `update` is a new action for rules and exceptions.
 - The action input `comment` posts the report on the pull request when the plan has blocked or allowed changes, and edits that comment in later runs. It needs `pull-requests: write`; without it, as on pull requests from forks, the step logs a warning and its result does not change.
+- When a plan changes resources in more than one module, the report counts the changes in each module instance, as text and as a Markdown table. The JSON report always has these counts, under `modules`.
 
 ### Changed
 
