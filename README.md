@@ -5,7 +5,7 @@
 
 Terraform's `prevent_destroy` is the built-in way to stop a plan from deleting a resource, and people have asked for years to close three gaps in it. It takes no variables, so it cannot differ between environments ([hashicorp/terraform#3874](https://github.com/hashicorp/terraform/issues/3874), 495 thumbs-up since 2015). It lives in the resource block, so deleting the block deletes the protection along with the resource ([#22544](https://github.com/hashicorp/terraform/issues/22544), 471 since 2019). And it cannot be lifted for one deliberate run ([#30957](https://github.com/hashicorp/terraform/issues/30957), 262). OpenTofu users ask for the same ([opentofu/opentofu#1329](https://github.com/opentofu/opentofu/issues/1329), 180). Policy engines such as OPA with conftest can check a plan, once you have written the policy in Rego.
 
-`planguard` keeps the protection outside the resource blocks, in a `planguard.toml` of address patterns and resource types, for every workspace or per workspace. It reads the plan as JSON from `terraform show -json` or `tofu show -json` and fails when the plan would delete or replace a protected resource, also one whose resource block was removed. A one-off environment variable, or a reviewed `planguard-allow.toml`, lets a deliberate change through. It prints a summary of the plan for the job summary, and never prints attribute values, which in a plan include secrets.
+`planguard` keeps the protection outside the resource blocks, in a `planguard.toml` of address patterns and resource types, for every workspace or per workspace. It reads the plan as JSON from `terraform show -json` or `tofu show -json` and fails when the plan would delete or replace a protected resource, also one whose resource block was removed, or change an argument you protect, such as `deletion_protection`. A one-off environment variable, or a reviewed `planguard-allow.toml`, lets a deliberate change through. It prints a summary of the plan for the job summary, and never prints attribute values, which in a plan include secrets.
 
 ## Usage
 
@@ -84,7 +84,8 @@ Each `[[protect]]` table is a rule:
 | --- | ------- |
 | `address` | Address pattern, or a list of them: `aws_s3_bucket.logs`, `aws_instance.web[0]`, `module.db` |
 | `type` | Resource type, or a list of them: `aws_db_instance`, `google_sql_*`. A type matches in every module |
-| `actions` | `["delete"]`, `["replace"]` or both, which is the default |
+| `actions` | What the rule forbids: `delete`, `replace` and, with `arguments`, `update`. Default: all of them |
+| `arguments` | Top-level arguments that an update in place must not change, such as `deletion_protection`; see [Protecting arguments](#protecting-arguments) |
 | `reason` | Shown with each change the rule blocks |
 
 A rule needs an address, a type or both; with both, a resource must match both. Rules match managed resources only, since a plan never deletes a data source.
@@ -102,7 +103,19 @@ Patterns have one wildcard: `*` matches any characters, dots included, so `modul
 
 planguard checks a resource's address and, after a `moved` block, its address before the move, so moving a resource does not take its protection away in the same plan.
 
-Mistakes are errors (exit code 2) rather than rules that quietly protect nothing: an unknown key such as `adress`, an `address` without a resource name such as `aws_s3_bucket` (that is a `type`), an address that is neither a resource nor a module such as `module.db.aws_db_instance`, a `type` with a dot in it, a pattern with an empty part or spaces around it, an action other than delete or replace, or a file without any `[[protect]]` table. A rule that matches no resource in the plan gets a warning that names it, since that usually means a typo in a pattern.
+Mistakes are errors (exit code 2) rather than rules that quietly protect nothing: an unknown key such as `adress`, an `address` without a resource name such as `aws_s3_bucket` (that is a `type`), an address that is neither a resource nor a module such as `module.db.aws_db_instance`, a `type` with a dot in it, a pattern with an empty part or spaces around it, an action other than delete, replace or update, `update` without `arguments`, or a file without any `[[protect]]` table. A rule that matches no resource in the plan gets a warning that names it, since that usually means a typo in a pattern.
+
+### Protecting arguments
+
+Some changes in place are as dangerous as a deletion, or are the first step towards one: turning off `deletion_protection` so that a later plan can delete the database, or a major engine upgrade that cannot be rolled back. `arguments` names the top-level arguments that an update must not change:
+
+```toml
+[[protect]]
+type = "aws_db_instance"
+arguments = ["deletion_protection", "engine_version", "backup_retention_period"]
+```
+
+An update that changes any of them is blocked, and the report says which: `deletion_protection changes`. An update that changes other arguments passes, and so does one that sets them to the values they have. An argument whose new value is known only after apply counts as changed, and a nested block, such as `backup` in `arguments = ["backup"]`, counts as changed when anything in it changes. planguard compares the old and new values in the plan and never prints them. A name that none of the resources the rule covers has in the plan, such as `deletion_protecton`, is an error (exit code 2), since it would protect nothing.
 
 ### Workspaces and environments
 
@@ -126,7 +139,7 @@ planguard takes the workspace from `--workspace` (the action's `workspace` input
 
 Exceptions name exact addresses, as planguard prints them, never patterns. There are two kinds:
 
-- **For one run**: the environment variable `PLANGUARD_ALLOW`, or the action's `allow` input, lists addresses separated by spaces, commas or lines. Each may be deleted or replaced in this run.
+- **For one run**: the environment variable `PLANGUARD_ALLOW`, or the action's `allow` input, lists addresses separated by spaces, commas or lines. Every protected change to them is allowed in this run.
 
   ```sh
   PLANGUARD_ALLOW='module.db.aws_db_instance.main' planguard check --plan plan.out
@@ -137,7 +150,7 @@ Exceptions name exact addresses, as planguard prints them, never patterns. There
   ```toml
   [[allow]]
   address = "module.db.aws_db_instance.main"
-  actions = ["replace"]  # default: delete and replace
+  actions = ["replace"]  # default: delete, replace and update
   reason = "Postgres 17 upgrade; the data is restored from the snapshot"
   workspace = "staging"  # optional: only in this workspace, which may use *
   ```
@@ -148,9 +161,9 @@ Allowed changes are listed in the report, with the exception that allowed them. 
 
 ## How it works
 
-1. planguard reads `resource_changes` from the plan: for each resource its address, the address before a `moved` block, its type, mode and actions, the reason the plan gives for them, and the names of the top-level arguments that force a replacement. Nothing else in the plan is used: no `before` or `after` values, variables, outputs, prior state or configuration.
+1. planguard reads `resource_changes` from the plan: for each resource its address, the address before a `moved` block, its type, mode and actions, the reason the plan gives for them, and the names of the top-level arguments that force a replacement. For an update in place, it compares each top-level argument before and after, and keeps the names of those that change. Nothing else in the plan is used, no variables, outputs, prior state or configuration, and no value is kept or printed.
 2. Data sources are skipped. An action that this version does not know, which could destroy something, makes the check fail with exit code 2 rather than pass. A resource is **deleted** when its actions are `delete`, and **replaced** when they are `delete` and `create` in either order, which covers `create_before_destroy`. A `create` that forgets the old object instead of deleting it counts as a replacement too, since the resource then points at a new object. Deposed objects, left behind by a replacement that did not finish, are checked like any other.
-3. A deleted or replaced resource is **blocked** when a rule matches it and forbids that action, unless an exception names its address and allows that action.
+3. A change is **blocked** when a rule matches the resource and forbids the change: a delete, a replace, or an update that changes one of the rule's `arguments`. An exception that names the resource's address and allows that action lets it through.
 4. Each blocked or allowed change says why the plan makes it, from the plan's `action_reason`: its resource block or module was removed from the configuration (where `prevent_destroy` would have gone with the block), its index or key left `count` or `for_each`, it is tainted, `-replace` or `replace_triggered_by` asked for it, or the named arguments cannot change in place.
 5. Warnings, which do not fail the check: a protected resource moved to an address that no rule protects; a protected resource that leaves the state without being deleted (a `removed` block with `destroy = false`), so planguard no longer sees what happens to it; an exception that allows nothing in the plan; a rule that matches no resource in the plan.
 
@@ -177,7 +190,7 @@ Warnings:
 
 ## Security
 
-- **Secrets in the plan.** A plan holds attribute values in clear text, sensitive ones included, as well as variables and outputs. planguard never uses them. An invalid plan is reported by the entry and field that is wrong, never by what is in it, and an unexpected error prints where it happened without its message. The tests put a marker in every value of a plan and check that it appears nowhere in any output format, the job summary, the step outputs or the error messages.
+- **Secrets in the plan.** A plan holds attribute values in clear text, sensitive ones included, as well as variables and outputs. planguard prints none of them: it compares the values of top-level arguments in updates, to name the ones that change, and uses no other value. An invalid plan is reported by the entry and field that is wrong, never by what is in it, and an unexpected error prints where it happened without its message. The tests put a marker in every value of a plan and check that it appears nowhere in any output format, the job summary, the step outputs or the error messages.
 - **Who controls the rules.** `planguard.toml` and `planguard-allow.toml` come from the checkout, so a pull request can change them like any other file. Protect them with `CODEOWNERS`, so that a change to the rules or a new exception needs the owners' review. The report lists every allowed change.
 - **No script injection.** Inputs reach the action's script only as environment variables, never as text in it, and paths are passed as separate arguments, never through a shell. The action uses no other action and no token.
 - **Running `show`.** With `--plan`, planguard runs `terraform` or `tofu` from the absolute folders on `PATH` only, never from a relative entry such as `.`, with a list of arguments and no shell. It stops the program, and anything the program started, after 300 seconds.
@@ -187,7 +200,6 @@ Warnings:
 ## Limits
 
 - planguard sees what the plan does. Resources deleted in the provider's console, by a `destroy` that skips CI, or dropped with `state rm` are outside it; it protects the path through CI.
-- Changes in place are not checked, such as turning off `deletion_protection` or changing an engine version.
 - Rules match addresses. After a `moved` block takes a resource to an address that no rule matches, it is unprotected from then on; planguard warns in that plan.
 - A plan made with `-target` lists only the targeted resources, so the warning about rules that match nothing can be wrong for it. A rule outside `[workspaces]` that protects resources some workspaces do not have gets the same warning there; move it into the sections of the workspaces that have them.
 
@@ -204,9 +216,9 @@ terraform show -json plan.out | planguard check -
 
 | Exit code | Meaning |
 | --------- | ------- |
-| 0 | The plan deletes or replaces no protected resource, or only ones that an exception allows |
-| 1 | The plan would delete or replace a protected resource |
-| 2 | Invalid options; a plan or configuration that is missing, unreadable, too large or invalid; a missing workspace; `show` failing or taking too long; or an unexpected error |
+| 0 | The plan makes no protected change, or only ones that an exception allows |
+| 1 | The plan would delete or replace a protected resource, or change a protected argument |
+| 2 | Invalid options; a plan or configuration that is missing, unreadable, too large or invalid; an argument in a rule that no resource it covers has; a missing workspace; `show` failing or taking too long; or an unexpected error |
 
 ## Development
 
@@ -220,7 +232,6 @@ The tests run offline, on hand-written plans in the format of `terraform show -j
 
 ## Roadmap
 
-- Protect arguments from changes in place, such as `engine_version` or `deletion_protection`
 - Post the report as a pull request comment
 - A summary of what the plan changes in each module
 

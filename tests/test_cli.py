@@ -78,6 +78,7 @@ def check(tmp_path, capsys, monkeypatch):
 
 
 DATABASES = '[[protect]]\ntype = "aws_db_instance"\n'
+FORMATS = [[], ["--json"], ["--markdown"], ["--github"], ["--github", "--json"]]
 
 
 @pytest.mark.parametrize(
@@ -216,6 +217,163 @@ def test_moving_a_resource_out_of_protection_is_a_warning(check):
     )
     code, out, _ = check(rules + 'address = ["aws_db_instance.old", "module.db.*"]\n', entry)
     assert "Warnings" not in out
+
+
+ARGUMENTS = """\
+[[protect]]
+type = "aws_db_instance"
+arguments = ["deletion_protection", "engine_version", "backup"]
+reason = "Production database"
+"""
+
+
+def update(address, before, after, unknown=None):
+    """An update in place from `before` to `after`, with a secret that changes too. As in a real
+    plan, the values hold every argument of the resource type, null or not."""
+    schema = dict.fromkeys(("deletion_protection", "engine_version", "backup"))
+    secrets = {"password": f"{SECRET}-old"}, {"password": f"{SECRET}-new"}
+    change = {"before": schema | before | secrets[0], "after": schema | after | secrets[1]}
+    return resource(address, ["update"], change=change | {"after_unknown": unknown or {}})
+
+
+def test_an_update_that_changes_a_protected_argument_is_blocked(check):
+    entries = [
+        update("aws_db_instance.a", {"deletion_protection": True}, {"deletion_protection": False}),
+        update("aws_db_instance.b", {"engine_version": "16.4"}, {"engine_version": "17.1"}),
+        update("aws_db_instance.c", {"deletion_protection": True}, {"deletion_protection": True}),
+        update(
+            "aws_db_instance.d",
+            {"engine_version": "16", "deletion_protection": True},
+            {"engine_version": "17", "deletion_protection": False},
+        ),
+    ]
+    code, out, err = check(ARGUMENTS, *entries)
+    assert code == 1, err
+    assert out.count("  update ") == 3
+    assert (
+        "  update   aws_db_instance.a\n           deletion_protection changes; protected by type "
+        "aws_db_instance: Production database\n" in out
+    )
+    assert "  update   aws_db_instance.b\n           engine_version changes;" in out
+    assert "aws_db_instance.c" not in out  # only its password changes
+    assert "deletion_protection and engine_version change;" in out
+    assert "password" not in out
+    assert SECRET not in out + err
+
+
+def test_an_argument_known_only_after_apply_counts_as_changed(check):
+    """The plan leaves unknown values out of `after`: only `after_unknown` shows that a value
+    that was null will change."""
+    entries = [
+        update("aws_db_instance.a", {"engine_version": None}, {}, {"engine_version": True}),
+        update("aws_db_instance.b", {"backup": [{}]}, {"backup": [{}]}, {"backup": [{"w": True}]}),
+        update("aws_db_instance.c", {"tags": None}, {}, {"tags": True, "backup": [{}]}),
+    ]
+    code, out, _ = check(ARGUMENTS, *entries)
+    assert code == 1
+    assert "aws_db_instance.a\n           engine_version changes;" in out
+    assert "aws_db_instance.b\n           backup changes;" in out
+    assert "aws_db_instance.c" not in out
+
+
+def test_a_misspelled_argument_is_an_error(check):
+    entry = update(
+        "aws_db_instance.a", {"deletion_protection": True}, {"deletion_protection": False}
+    )
+    rules = '[[protect]]\ntype = "aws_db_instance"\narguments = ["deletion_protecton"]\n'
+    code, out, err = check(rules, entry, resource("aws_db_instance.b", ["no-op"]))
+    assert code == 2
+    assert out == ""
+    assert (
+        "the rule for type aws_db_instance names the argument deletion_protecton, which no "
+        "resource it covers in this plan has; check the spelling" in err
+    )
+    assert SECRET not in err
+
+
+def test_each_argument_needs_only_one_covered_resource_that_has_it(check):
+    """A rule for several types may name arguments that only some of them have."""
+    entries = [
+        update("aws_db_instance.a", {"deletion_protection": True}, {"deletion_protection": False}),
+        resource("aws_s3_bucket.b", ["update"], change={"before": {"force_destroy": False}}),
+    ]
+    rules = """\
+[[protect]]
+type = ["aws_db_instance", "aws_s3_bucket"]
+arguments = ["deletion_protection", "force_destroy"]
+"""
+    code, out, _ = check(rules, *entries)
+    assert code == 1
+    assert "aws_db_instance.a\n           deletion_protection changes;" in out
+
+
+def test_arguments_add_update_to_the_actions_of_a_rule(check):
+    entries = [
+        resource("aws_db_instance.a", ["delete"]),
+        update("aws_db_instance.b", {"engine_version": "16"}, {"engine_version": "17"}),
+    ]
+    code, out, _ = check(ARGUMENTS, *entries)
+    assert "2 changes to protected resources blocked." in out
+    code, out, _ = check(ARGUMENTS + 'actions = ["update"]\n', *entries)
+    assert code == 1
+    assert "1 change to protected resources blocked." in out
+    assert "aws_db_instance.a" not in out
+    code, out, _ = check(DATABASES, *entries)
+    assert "  update " not in out  # without arguments, updates pass as before
+
+
+def test_exceptions_allow_updates(check, tmp_path, monkeypatch):
+    entry = update("aws_db_instance.a", {"engine_version": "16"}, {"engine_version": "17"})
+    allow = tmp_path / "planguard-allow.toml"
+    allow.write_text('[[allow]]\naddress = "aws_db_instance.a"\nreason = "Planned upgrade"\n')
+    code, out, _ = check(ARGUMENTS, entry)
+    assert code == 0
+    assert "engine_version changes; allowed by planguard-allow.toml: Planned upgrade" in out
+    allow.write_text(allow.read_text() + 'actions = ["delete", "replace"]\n')
+    code, out, _ = check(ARGUMENTS, entry)
+    assert code == 1
+    allow.unlink()
+    monkeypatch.setenv("PLANGUARD_ALLOW", "aws_db_instance.a")
+    code, out, _ = check(ARGUMENTS, entry)
+    assert code == 0
+
+
+def test_updates_are_reported_in_json_and_annotations(check, tmp_path):
+    entry = update("aws_db_instance.a", {"engine_version": "16"}, {"engine_version": "17"})
+    code, out, err = check(ARGUMENTS, entry, args=["--json", "--github"])
+    assert code == 1
+    blocked = json.loads(out.split("\n", 1)[1].rsplit("\n", 2)[0])["blocked"][0]
+    assert blocked["action"] == "update"
+    assert blocked["changed_arguments"] == ["engine_version"]
+    assert blocked["rule"]["arguments"] == ["deletion_protection", "engine_version", "backup"]
+    assert "aws_db_instance.a would be changed in place; it is protected" in err
+
+
+@pytest.mark.parametrize("args", FORMATS, ids=" ".join)
+def test_no_value_of_an_update_is_printed(tmp_path, capsys, monkeypatch, args):
+    monkeypatch.delenv("PLANGUARD_ALLOW", raising=False)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    rules = tmp_path / "planguard.toml"
+    rules.write_text(
+        '[[protect]]\ntype = ["aws_ecs_service", "aws_s3_bucket"]\narguments = ["task_definition", "tags"]\n'
+    )
+    code, out, err = planguard(capsys, "check", *args, "--config", rules, FIXTURES / "plan.json")
+    assert code == 1, err
+    written = [
+        path.read_text() for path in (tmp_path / "output", tmp_path / "summary.md") if path.exists()
+    ]
+    for text in [out, err, *written]:
+        assert SECRET not in text
+    assert "task_definition" in out
+
+
+def test_deeply_nested_values_never_crash_the_comparison(check):
+    entry = update("aws_db_instance.a", {"backup": "DEEP"}, {"backup": ["DEEP"]})
+    raw = json.dumps(plan(entry)).replace('"DEEP"', "[" * 50_000 + "]" * 50_000)
+    code, _, err = check(ARGUMENTS, raw=raw)
+    assert code in (1, 2)  # depending on how deep this Python's JSON parser goes
+    assert "unexpected error" not in err
 
 
 @pytest.mark.parametrize(
@@ -557,6 +715,9 @@ def test_invalid_allow_files_are_refused(check, tmp_path, allow, message):
         ('[[protect]]\naddress = "module.db."\n', "address module.db. has an empty part"),
         ("[[protect]]\naddress = 'module..x[\"a..b\"]'\n", "has an empty part"),
         ('[[protect]]\ntype = "aws_db_instance"\nactions = ["destroy"]\n', "not destroy"),
+        ('[[protect]]\ntype = "a"\nactions = ["update"]\n', "arguments and the action update go"),
+        ('[[protect]]\ntype = "a"\narguments = "b"\nactions = "delete"\n', "update go together"),
+        ('[[protect]]\ntype = "a"\narguments = ["backup.window"]\n', "backup.window has a dot"),
         ('[[protect]]\ntype = "aws_db_instance"\nactions = []\n', "actions must be a string"),
         ('[[protect]]\ntype = ""\n', "type '' is empty"),
         ('[[protect]]\naddress = " aws_s3_bucket.a"\n', "has spaces around it"),
@@ -724,9 +885,6 @@ def test_a_config_larger_than_the_limit_is_refused(check):
     code, _, err = check(DATABASES + "# " + "x" * 2**20 + "\n")
     assert code == 2
     assert "planguard.toml is larger than 1 MiB" in err
-
-
-FORMATS = [[], ["--json"], ["--markdown"], ["--github"], ["--github", "--json"]]
 
 
 @pytest.mark.parametrize("args", FORMATS, ids=" ".join)
@@ -954,8 +1112,9 @@ def test_json_output(check):
                 "actions": ["delete", "create"],
                 "action_reason": None,
                 "replace_attributes": ["engine"],
+                "changed_arguments": [],
                 "why": "engine cannot change in place",
-                "rule": {"address": [], "type": ["aws_db_instance"], "reason": ""},
+                "rule": {"address": [], "type": ["aws_db_instance"], "arguments": [], "reason": ""},
                 "allowed_by": None,
                 "allow_reason": None,
             }
