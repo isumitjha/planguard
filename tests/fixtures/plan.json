@@ -1,0 +1,316 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.8",
+  "variables": {
+    "db_password": {"value": "CANARY-variable-hunter2"},
+    "region": {"value": "eu-west-1"}
+  },
+  "planned_values": {
+    "outputs": {
+      "db_endpoint": {"sensitive": true, "value": "CANARY-planned-output.example.internal"}
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_s3_bucket.assets",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "assets",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {"bucket": "CANARY-planned-bucket-name", "force_destroy": false},
+          "sensitive_values": {}
+        }
+      ],
+      "child_modules": [
+        {
+          "address": "module.db",
+          "resources": [
+            {
+              "address": "module.db.aws_db_instance.main",
+              "mode": "managed",
+              "type": "aws_db_instance",
+              "name": "main",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 2,
+              "values": {"engine": "postgres", "password": "CANARY-planned-password"},
+              "sensitive_values": {"password": true}
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "resource_drift": [
+    {
+      "address": "aws_s3_bucket.logs",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "logs",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["update"],
+        "before": {"tags": {"owner": "CANARY-drift-before"}},
+        "after": {"tags": {"owner": "CANARY-drift-after"}},
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": {}
+      }
+    }
+  ],
+  "resource_changes": [
+    {
+      "address": "aws_s3_bucket.assets",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "assets",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {"bucket": "CANARY-after-bucket-name", "force_destroy": false},
+        "after_unknown": {"arn": true, "id": true},
+        "before_sensitive": false,
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_s3_bucket.logs",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "logs",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["update"],
+        "before": {"bucket": "logs", "tags": {"owner": "CANARY-before-owner"}},
+        "after": {"bucket": "logs", "tags": {"owner": "CANARY-after-owner"}},
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "module.db.aws_db_instance.main",
+      "module_address": "module.db",
+      "mode": "managed",
+      "type": "aws_db_instance",
+      "name": "main",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["delete", "create"],
+        "before": {"engine": "mysql", "password": "CANARY-before-password", "username": "CANARY-before-username"},
+        "after": {"engine": "postgres", "password": "CANARY-after-password", "username": "CANARY-after-username"},
+        "after_unknown": {"endpoint": true, "id": true},
+        "before_sensitive": {"password": true},
+        "after_sensitive": {"password": true},
+        "replace_paths": [["engine"]]
+      },
+      "action_reason": "replace_because_cannot_update"
+    },
+    {
+      "address": "module.db.aws_db_instance.replica[0]",
+      "module_address": "module.db",
+      "mode": "managed",
+      "type": "aws_db_instance",
+      "name": "replica",
+      "index": 0,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create", "delete"],
+        "before": {"replicate_source_db": "CANARY-before-source"},
+        "after": {"replicate_source_db": "CANARY-after-source"},
+        "after_unknown": {"id": true},
+        "before_sensitive": {},
+        "after_sensitive": {}
+      },
+      "action_reason": "replace_by_triggers"
+    },
+    {
+      "address": "aws_s3_bucket.audit",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "audit",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["delete"],
+        "before": {"bucket": "CANARY-audit-bucket-name"},
+        "after": null,
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": false
+      },
+      "action_reason": "delete_because_no_resource_config"
+    },
+    {
+      "address": "aws_s3_bucket.site[\"docs.example.com\"]",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "site",
+      "index": "docs.example.com",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["delete"],
+        "before": {"bucket": "docs.example.com", "policy": "CANARY-before-policy"},
+        "after": null,
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": false
+      },
+      "action_reason": "delete_because_each_key"
+    },
+    {
+      "address": "aws_instance.web[0]",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "web",
+      "index": 0,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["no-op"],
+        "before": {"user_data": "CANARY-noop-user-data"},
+        "after": {"user_data": "CANARY-noop-user-data"},
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_instance.web[2]",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "web",
+      "index": 2,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["delete"],
+        "before": {"user_data": "CANARY-deleted-user-data"},
+        "after": null,
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": false
+      },
+      "action_reason": "delete_because_count_index"
+    },
+    {
+      "address": "module.network.aws_vpc.main",
+      "previous_address": "aws_vpc.main",
+      "module_address": "module.network",
+      "mode": "managed",
+      "type": "aws_vpc",
+      "name": "main",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["no-op"],
+        "before": {"cidr_block": "10.0.0.0/16"},
+        "after": {"cidr_block": "10.0.0.0/16"},
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_iam_role.legacy",
+      "mode": "managed",
+      "type": "aws_iam_role",
+      "name": "legacy",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["forget"],
+        "before": {"assume_role_policy": "CANARY-forget-policy"},
+        "after": null,
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": false
+      }
+    },
+    {
+      "address": "module.app[\"prod\"].aws_ecs_service.api",
+      "module_address": "module.app[\"prod\"]",
+      "mode": "managed",
+      "type": "aws_ecs_service",
+      "name": "api",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["update"],
+        "before": {"desired_count": 2, "task_definition": "CANARY-before-task"},
+        "after": {"desired_count": 3, "task_definition": "CANARY-after-task"},
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "data.aws_s3_bucket.shared",
+      "mode": "data",
+      "type": "aws_s3_bucket",
+      "name": "shared",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["read"],
+        "before": null,
+        "after": {"bucket": "CANARY-data-bucket"},
+        "after_unknown": {"arn": true},
+        "before_sensitive": false,
+        "after_sensitive": {}
+      },
+      "action_reason": "read_because_config_unknown"
+    }
+  ],
+  "output_changes": {
+    "db_endpoint": {
+      "actions": ["update"],
+      "before": "CANARY-output-before.example.internal",
+      "after": "CANARY-output-after.example.internal",
+      "after_unknown": false,
+      "before_sensitive": true,
+      "after_sensitive": true
+    }
+  },
+  "prior_state": {
+    "format_version": "1.0",
+    "terraform_version": "1.9.8",
+    "values": {
+      "root_module": {
+        "resources": [
+          {
+            "address": "aws_s3_bucket.audit",
+            "mode": "managed",
+            "type": "aws_s3_bucket",
+            "name": "audit",
+            "values": {"bucket": "CANARY-prior-state-bucket"},
+            "sensitive_values": {}
+          }
+        ]
+      }
+    }
+  },
+  "configuration": {
+    "provider_config": {
+      "aws": {
+        "name": "aws",
+        "full_name": "registry.terraform.io/hashicorp/aws",
+        "expressions": {"region": {"references": ["var.region"]}}
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_s3_bucket.assets",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "assets",
+          "provider_config_key": "aws",
+          "expressions": {"bucket": {"constant_value": "CANARY-config-constant"}},
+          "schema_version": 0
+        }
+      ]
+    }
+  },
+  "relevant_attributes": [
+    {"resource": "module.db.aws_db_instance.main", "attribute": ["endpoint"]}
+  ],
+  "timestamp": "2026-12-01T10:00:00Z",
+  "applyable": true,
+  "complete": true,
+  "errored": false
+}

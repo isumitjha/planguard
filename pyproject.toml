@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "isumitjha-planguard"
+version = "0.1.0"
+description = "Fail a Terraform or OpenTofu plan that deletes or replaces protected resources, without writing policy code"
+readme = "README.md"
+requires-python = ">=3.13"
+license = "MIT"
+authors = [{ name = "Sumit Jha" }]
+dependencies = []
+
+[project.scripts]
+planguard = "planguard.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.17", "ty>=1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/planguard"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = ["B", "I", "SIM", "UP"]

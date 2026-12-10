@@ -1,0 +1,4 @@
+[[allow]]
+address = 'aws_s3_bucket.site["docs.example.com"]'
+actions = ["delete"]
+reason = "The docs site moved to the new bucket"

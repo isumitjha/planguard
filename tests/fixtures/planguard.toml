@@ -1,0 +1,12 @@
+# Rules for tests/fixtures/plan.json, which the action's self-test also uses.
+
+[[protect]]
+type = "aws_db_instance"
+reason = "Customer data"
+
+[[protect]]
+address = "aws_s3_bucket.*"
+actions = ["delete"]
+
+[[protect]]
+address = "aws_vpc.main"

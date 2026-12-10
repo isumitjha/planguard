@@ -1,0 +1,115 @@
+name: planguard
+description: Fail a Terraform or OpenTofu plan that deletes or replaces protected resources
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  plan:
+    description: >-
+      Plan file saved with `plan -out`. planguard reads it with `terraform show -json`, or
+      `tofu show -json`, in working-directory. Give this or plan-json.
+    required: false
+    default: ""
+  plan-json:
+    description: >-
+      The plan as JSON, saved from `terraform show -json` or `tofu show -json`. Give this or plan.
+    required: false
+    default: ""
+  tool:
+    description: >-
+      `terraform` or `tofu`, the program that reads plan. Default is terraform if it is on PATH,
+      else tofu.
+    required: false
+    default: ""
+  config:
+    description: The rules, relative to working-directory.
+    required: false
+    default: planguard.toml
+  allow-file:
+    description: >-
+      Reviewed exceptions. Default is planguard-allow.toml in the folder of config, if it exists.
+    required: false
+    default: ""
+  allow:
+    description: >-
+      Exact resource addresses, separated by spaces, commas or lines, that this run may delete or
+      replace.
+    required: false
+    default: ""
+  workspace:
+    description: >-
+      Workspace or environment whose [workspaces] rules apply. Default is the TF_WORKSPACE
+      environment variable.
+    required: false
+    default: ""
+  working-directory:
+    description: Folder that the other paths are relative to, and where plan is read.
+    required: false
+    default: .
+
+outputs:
+  blocked:
+    description: Number of changes to protected resources that nothing allows
+    value: ${{ steps.check.outputs.blocked }}
+  allowed:
+    description: Number of changes to protected resources that an exception allows
+    value: ${{ steps.check.outputs.allowed }}
+
+runs:
+  using: composite
+  steps:
+    - id: python
+      shell: bash
+      run: |
+        # planguard needs Python 3.13 or later: from PATH, or from the runner's tool cache, which
+        # has it on GitHub-hosted runners. It only runs the script with it, and changes nothing in
+        # the job's environment.
+        candidates=()
+        for name in python3 python3.15 python3.14 python3.13; do
+          if found=$(command -v "$name"); then
+            candidates+=("$found")
+          fi
+        done
+        candidates+=("${RUNNER_TOOL_CACHE:-}"/Python/3.*/*/bin/python3)
+        for found in "${candidates[@]}"; do
+          if [[ $found == /* && -x $found ]] && "$found" -I -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
+            echo "path=$found" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        done
+        echo "::error title=planguard::found no Python 3.13 or later on PATH or in the runner's tool cache"
+        exit 2
+    - id: check
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      # Inputs reach the script only as environment variables, never as text in it.
+      env:
+        PLANGUARD_PYTHON: ${{ steps.python.outputs.path }}
+        PLANGUARD_INPUT_PLAN: ${{ inputs.plan }}
+        PLANGUARD_INPUT_PLAN_JSON: ${{ inputs.plan-json }}
+        PLANGUARD_INPUT_TOOL: ${{ inputs.tool }}
+        PLANGUARD_INPUT_CONFIG: ${{ inputs.config }}
+        PLANGUARD_INPUT_ALLOW_FILE: ${{ inputs.allow-file }}
+        PLANGUARD_INPUT_WORKSPACE: ${{ inputs.workspace }}
+        PLANGUARD_ALLOW: ${{ inputs.allow }}
+      run: |
+        args=(check --github --config="$PLANGUARD_INPUT_CONFIG")
+        if [[ -n $PLANGUARD_INPUT_ALLOW_FILE ]]; then
+          args+=(--allow-file="$PLANGUARD_INPUT_ALLOW_FILE")
+        fi
+        if [[ -n $PLANGUARD_INPUT_WORKSPACE ]]; then
+          args+=(--workspace="$PLANGUARD_INPUT_WORKSPACE")
+        fi
+        if [[ -n $PLANGUARD_INPUT_TOOL ]]; then
+          args+=(--tool="$PLANGUARD_INPUT_TOOL")
+        fi
+        if [[ -n $PLANGUARD_INPUT_PLAN && -z $PLANGUARD_INPUT_PLAN_JSON ]]; then
+          args+=(--plan="$PLANGUARD_INPUT_PLAN")
+        elif [[ -n $PLANGUARD_INPUT_PLAN_JSON && -z $PLANGUARD_INPUT_PLAN ]]; then
+          args+=(-- "$PLANGUARD_INPUT_PLAN_JSON")
+        else
+          echo "::error title=planguard::give the plan in one input: plan or plan-json"
+          exit 2
+        fi
+        exec "$PLANGUARD_PYTHON" -I "$GITHUB_ACTION_PATH/src/planguard/cli.py" "${args[@]}"
