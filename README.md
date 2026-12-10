@@ -48,7 +48,7 @@ address = "module.storage.aws_s3_bucket.*"
 
 Replace each `<commit-sha>` with the full commit SHA of the release you reviewed, as for any third-party action: a tag can be moved to other code, a commit cannot.
 
-- The job needs whatever credentials your plan already uses; planguard itself needs no token and no network.
+- The job needs whatever credentials your plan already uses. planguard itself needs no network, and no token unless it [comments on the pull request](#pull-request-comment).
 - `terraform_wrapper: false` matters: the wrapper adds lines to what `terraform show` prints, so its output is no longer JSON. With `opentofu/setup-opentofu`, set `tofu_wrapper: false` and give planguard `tool: tofu`.
 - planguard reads a saved plan file with `terraform show -json` in `working-directory`, so it runs in the same job as the plan. To check a plan made elsewhere, save the output of `show -json` to a file and give that as `plan-json`.
 - Apply the plan file that was checked (`terraform apply plan.out`), not a new plan.
@@ -66,6 +66,7 @@ Replace each `<commit-sha>` with the full commit SHA of the release you reviewed
 | `allow` | | Exact addresses, separated by spaces, commas or lines, that this run may delete or replace |
 | `workspace` | `TF_WORKSPACE` | Workspace or environment whose [`[workspaces]` rules](#workspaces-and-environments) apply |
 | `working-directory` | `.` | Folder that the other paths are relative to, and where `plan` is read |
+| `comment` | `false` | `true` to post the report on the pull request; see [Pull request comment](#pull-request-comment) |
 
 ### Outputs
 
@@ -75,6 +76,27 @@ Replace each `<commit-sha>` with the full commit SHA of the release you reviewed
 | `allowed` | Number of changes to protected resources that an exception allows |
 
 The step fails with exit code 1 when a change is blocked, and with 2 when the plan or the configuration is missing or invalid. The first 10 blocked changes also become error annotations, as many as GitHub shows for a step, and the job summary shows the report as tables.
+
+### Pull request comment
+
+With `comment: true`, a run on a pull request whose plan has blocked or allowed changes posts the report as a comment, so reviewers see what the plan does to protected resources without opening the job. Later runs of the pull request edit that comment, also when nothing is blocked any more, instead of adding new ones. Each job, folder, workspace and plan has its own comment. Posting needs `pull-requests: write`:
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  plan:
+    steps:
+      # ...
+      - uses: isumitjha/planguard@<commit-sha> # v0.1.0
+        with:
+          plan: plan.out
+          comment: true
+```
+
+Runs from forks get a token that cannot write, so they post nothing; the step logs a warning and its result does not change. The same happens if `gh`, which GitHub-hosted runners have, is missing. The comment shows what the job summary shows: addresses, actions and rules, never values.
 
 ## planguard.toml
 
@@ -192,9 +214,10 @@ Warnings:
 
 - **Secrets in the plan.** A plan holds attribute values in clear text, sensitive ones included, as well as variables and outputs. planguard prints none of them: it compares the values of top-level arguments in updates, to name the ones that change, and uses no other value. An invalid plan is reported by the entry and field that is wrong, never by what is in it, and an unexpected error prints where it happened without its message. The tests put a marker in every value of a plan and check that it appears nowhere in any output format, the job summary, the step outputs or the error messages.
 - **Who controls the rules.** `planguard.toml` and `planguard-allow.toml` come from the checkout, so a pull request can change them like any other file. Protect them with `CODEOWNERS`, so that a change to the rules or a new exception needs the owners' review. The report lists every allowed change.
-- **No script injection.** Inputs reach the action's script only as environment variables, never as text in it, and paths are passed as separate arguments, never through a shell. The action uses no other action and no token.
+- **No script injection.** Inputs reach the action's scripts only as environment variables, never as text in them, and paths are passed as separate arguments, never through a shell. The action uses no other action.
+- **Permissions.** The action needs no permission of its own, and `pull-requests: write` with `comment: true`. Only the comment uses `GITHUB_TOKEN` and the GitHub API, to list the pull request's comments and to post or edit its own: one written by `github-actions[bot]` that starts with this check's marker.
 - **Running `show`.** With `--plan`, planguard runs `terraform` or `tofu` from the absolute folders on `PATH` only, never from a relative entry such as `.`, with a list of arguments and no shell. It stops the program, and anything the program started, after 300 seconds.
-- **Output.** Addresses are printed with control characters escaped. In the action, workflow commands are stopped while the report is printed, so a resource address with `::error::` or `##[add-mask]` in a `for_each` key cannot add annotations or other commands. In the job summary, names are shown as code, so they cannot add HTML, links or table columns.
+- **Output.** Addresses are printed with control characters escaped. In the action, workflow commands are stopped while the report is printed, so a resource address with `::error::` or `##[add-mask]` in a `for_each` key cannot add annotations or other commands. In the job summary and the pull request comment, names are shown as code, so they cannot add HTML, links or table columns, and GitHub turns no `@name` or `#1` in them into a mention or an issue link.
 - **Size.** Plans over 512 MiB, and configuration files over 1 MiB, are refused.
 
 ## Limits
@@ -228,11 +251,10 @@ uv run ruff check . && uv run ruff format --check . && uv run ty check
 uv run pytest
 ```
 
-The tests run offline, on hand-written plans in the format of `terraform show -json`. The tests for `--plan` use stand-in `terraform` and `tofu` scripts, and the action's script runs with bash against a stand-in runner environment. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+The tests run offline, on hand-written plans in the format of `terraform show -json`. The tests for `--plan` use stand-in `terraform` and `tofu` scripts, and the action's scripts run with bash against a stand-in runner environment. The pull request comment's tests run the comment step's filter with `jq`, which GitHub-hosted runners have. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap
 
-- Post the report as a pull request comment
 - A summary of what the plan changes in each module
 
 ## License
